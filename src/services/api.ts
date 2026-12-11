@@ -938,30 +938,82 @@ export const api = {
     // Direct Firestore progress persistence
     const calcPercentage = Math.min(100, Math.max(0, Math.round(Number(payload.percentage ?? payload.score ?? 100))));
     const now = new Date().toISOString();
+    const isTeacherAccount = isUserAdmin(current.email, current.role, current.username, current.publicId, current.id);
+
+    // Teachers previewing activities must NOT pollute student progress, XP or publicProfiles
+    if (isTeacherAccount) {
+      const previewRecord: ActivityProgress = {
+        userId: current.id,
+        activityId: payload.activityId,
+        activityType: payload.activityType,
+        themeId: payload.themeId,
+        status: 'completed',
+        score: calcPercentage,
+        bestScore: calcPercentage,
+        bestPercentage: calcPercentage,
+        percentage: calcPercentage,
+        latestScore: calcPercentage,
+        latestPercentage: calcPercentage,
+        firstAttemptScore: calcPercentage,
+        firstAttemptPercentage: calcPercentage,
+        awardedXp: 0,
+        attempts: 1,
+        lastUpdated: now,
+      };
+      return {
+        success: true,
+        record: previewRecord,
+        userPoints: 0,
+        lastActivity: current.lastActivity,
+        achievements: [],
+        earnedPoints: 0,
+      };
+    }
+
     const progressDocRef = doc(db, 'users', current.id, 'progress', payload.activityId);
+    const userDocRef = doc(db, 'users', current.id);
     
     let existingData: any = null;
+    let freshUserPoints = Number(current.points || 0);
     try {
-      const existingSnap = await getDoc(progressDocRef);
+      const [existingSnap, freshUserSnap] = await Promise.all([
+        getDoc(progressDocRef),
+        getDoc(userDocRef),
+      ]);
       existingData = existingSnap.exists() ? existingSnap.data() : null;
+      if (freshUserSnap.exists()) {
+        freshUserPoints = Number(freshUserSnap.data()?.points ?? freshUserPoints);
+      }
     } catch (e) {
       console.warn('[Progress] Aviso ao ler progresso existente:', e);
     }
 
     const isQuiz = payload.activityType === 'quiz' || payload.activityId.includes('quiz');
-    const prevBest = Number(existingData?.bestPercentage || existingData?.bestScore || existingData?.score || 0);
+    const prevBest = Number(existingData?.bestPercentage ?? existingData?.bestScore ?? existingData?.score ?? 0);
     const newBest = Math.max(prevBest, calcPercentage);
     const earnedXp = isQuiz ? 0 : Math.max(0, newBest - prevBest);
+
+    // Preserve 1st official attempt permanently (never overwrite after 1st submission)
+    const existingFirst = existingData?.firstAttemptScore ?? existingData?.firstAttemptPercentage;
+    const firstAttemptScore = existingFirst !== undefined
+      ? Math.min(100, Math.max(0, Math.round(Number(existingFirst))))
+      : calcPercentage;
+    const firstAttemptDate = existingData?.firstAttemptDate || now;
 
     const record: ActivityProgress = {
       userId: current.id,
       activityId: payload.activityId,
       activityType: payload.activityType,
       themeId: payload.themeId,
-      status: isQuiz ? 'completed' : (calcPercentage >= 50 ? 'completed' : 'in_progress'),
+      status: isQuiz ? 'completed' : (newBest >= 50 ? 'completed' : 'in_progress'),
       score: calcPercentage,
       bestScore: newBest,
       bestPercentage: newBest,
+      latestScore: calcPercentage,
+      latestPercentage: calcPercentage,
+      firstAttemptScore,
+      firstAttemptPercentage: firstAttemptScore,
+      firstAttemptDate,
       percentage: calcPercentage,
       awardedXp: isQuiz ? 0 : newBest,
       attempts: (Number(existingData?.attempts) || 0) + 1,
@@ -975,7 +1027,7 @@ export const api = {
       throw new Error('Não foi possível guardar o progresso da atividade na base de dados.');
     }
 
-    const newPoints = (current.points || 0) + earnedXp;
+    const newPoints = freshUserPoints + earnedXp;
     const updatedUser: User = {
       ...current,
       points: newPoints,
@@ -989,7 +1041,7 @@ export const api = {
     localStorage.setItem(CURRENT_USER_KEY, JSON.stringify(updatedUser));
     
     try {
-      await setDoc(doc(db, 'users', current.id), {
+      await setDoc(userDocRef, {
         points: newPoints,
         lastActivity: updatedUser.lastActivity,
       }, { merge: true });
@@ -1065,11 +1117,19 @@ export const api = {
       if (!isServerUnavailable(err)) throw err;
     }
 
+    if (isUserAdmin(current.email, current.role, current.username, current.publicId, current.id)) {
+      return { success: true, user: current, userPoints: 0, earnedPoints: 0, achievements: [] };
+    }
+
     const todayStr = dateStr || new Date().toISOString().split('T')[0];
     const tipRef = doc(db, 'users', current.id, 'dailyTips', todayStr);
+    const userDocRef = doc(db, 'users', current.id);
     let snap: any = null;
+    let freshPoints = Number(current.points || 0);
     try {
-      snap = await getDoc(tipRef);
+      const [tipSnap, uSnap] = await Promise.all([getDoc(tipRef), getDoc(userDocRef)]);
+      snap = tipSnap;
+      if (uSnap.exists()) freshPoints = Number(uSnap.data()?.points ?? freshPoints);
     } catch (e) {
       console.warn('[DailyTip] Erro ao ler estado da dica diária:', e);
     }
@@ -1077,19 +1137,20 @@ export const api = {
 
     if (!snap?.exists() || !snap.data()?.read) {
       earned = 20;
+      const existingAnswerPts = Number(snap?.data()?.answerPoints || 0);
       try {
         await setDoc(tipRef, {
           read: true,
           readPoints: 20,
-          pointsEarned: 20,
+          pointsEarned: 20 + existingAnswerPts,
           tipTitle: tipTitle || 'Dica do Dia',
           timestamp: new Date().toISOString(),
         }, { merge: true });
 
-        const newPts = (current.points || 0) + earned;
+        const newPts = freshPoints + earned;
         const updatedUser = { ...current, points: newPts };
         localStorage.setItem(CURRENT_USER_KEY, JSON.stringify(updatedUser));
-        await setDoc(doc(db, 'users', current.id), { points: newPts }, { merge: true });
+        await setDoc(userDocRef, { points: newPts }, { merge: true });
         await setDoc(doc(db, 'publicProfiles', current.id), { points: newPts }, { merge: true });
         return { success: true, user: updatedUser, userPoints: newPts, earnedPoints: earned, achievements: [] };
       } catch (saveErr) {
@@ -1098,7 +1159,7 @@ export const api = {
       }
     }
 
-    return { success: true, user: current, userPoints: current.points || 0, earnedPoints: 0, achievements: [] };
+    return { success: true, user: current, userPoints: freshPoints, earnedPoints: 0, achievements: [] };
   },
 
   async recordDailyTipBonus(tipTitle: string, bonusPoints = 30, dateStr?: string, answerDetails?: { selectedOptionId: string; isCorrect: boolean }): Promise<{ success: boolean; user: User | null; userPoints: number; earnedPoints: number; readingPoints: number; answerPoints: number; achievements: UserAchievement[] }> {
@@ -1124,11 +1185,19 @@ export const api = {
       if (!isServerUnavailable(err)) throw err;
     }
 
+    if (isUserAdmin(current.email, current.role, current.username, current.publicId, current.id)) {
+      return { success: true, user: current, userPoints: 0, earnedPoints: 0, readingPoints: 0, answerPoints: 0, achievements: [] };
+    }
+
     const todayStr = dateStr || new Date().toISOString().split('T')[0];
     const tipRef = doc(db, 'users', current.id, 'dailyTips', todayStr);
+    const userDocRef = doc(db, 'users', current.id);
     let snap: any = null;
+    let freshPoints = Number(current.points || 0);
     try {
-      snap = await getDoc(tipRef);
+      const [tipSnap, uSnap] = await Promise.all([getDoc(tipRef), getDoc(userDocRef)]);
+      snap = tipSnap;
+      if (uSnap.exists()) freshPoints = Number(uSnap.data()?.points ?? freshPoints);
     } catch (e) {
       console.warn('[DailyTip] Erro ao ler resposta da dica:', e);
     }
@@ -1136,27 +1205,35 @@ export const api = {
     const ansPoints = isCorrect ? Math.min(30, bonusPoints) : 0;
 
     if (!snap?.exists() || !snap.data()?.answered) {
+      const alreadyRead = !!snap?.data()?.read;
+      const readAwardDelta = alreadyRead ? 0 : 20;
+      const totalReadPoints = alreadyRead ? Number(snap?.data()?.readPoints || 20) : 20;
+      const totalDelta = readAwardDelta + ansPoints;
+
       try {
         await setDoc(tipRef, {
+          read: true,
+          readPoints: totalReadPoints,
           answered: true,
           selectedOptionId: answerDetails?.selectedOptionId || '',
           isCorrect,
           answerPoints: ansPoints,
-          pointsEarned: (snap?.data()?.readPoints || 20) + ansPoints,
+          pointsEarned: totalReadPoints + ansPoints,
+          tipTitle: snap?.data()?.tipTitle || tipTitle || 'Dica do Dia',
           timestamp: new Date().toISOString(),
         }, { merge: true });
 
-        const newPts = (current.points || 0) + ansPoints;
+        const newPts = freshPoints + totalDelta;
         const updatedUser = { ...current, points: newPts };
         localStorage.setItem(CURRENT_USER_KEY, JSON.stringify(updatedUser));
-        await setDoc(doc(db, 'users', current.id), { points: newPts }, { merge: true });
+        await setDoc(userDocRef, { points: newPts }, { merge: true });
         await setDoc(doc(db, 'publicProfiles', current.id), { points: newPts }, { merge: true });
         return {
           success: true,
           user: updatedUser,
           userPoints: newPts,
-          earnedPoints: ansPoints,
-          readingPoints: 20,
+          earnedPoints: totalDelta,
+          readingPoints: totalReadPoints,
           answerPoints: ansPoints,
           achievements: [],
         };
@@ -1169,9 +1246,9 @@ export const api = {
     return {
       success: true,
       user: current,
-      userPoints: current.points || 0,
+      userPoints: freshPoints,
       earnedPoints: 0,
-      readingPoints: 20,
+      readingPoints: Number(snap?.data()?.readPoints || 20),
       answerPoints: 0,
       achievements: [],
     };

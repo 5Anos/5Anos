@@ -54,7 +54,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
   const isAdmin = currentUser
     ? isUserAdmin(currentUser.email, currentUser.role, currentUser.username, currentUser.publicId || currentUser.id, currentUser.id)
     : false;
-  const userTurma = currentUser?.turma ? String(currentUser.turma).trim() : '5.º A';
+  const userTurma = !isAdmin && currentUser?.turma ? String(currentUser.turma).trim() : '';
 
   useEffect(() => {
     if (isOpen) {
@@ -252,7 +252,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                           🥈
                         </div>
                         <div className="w-full bg-gradient-to-t from-slate-200 to-slate-100 rounded-xl sm:rounded-2xl p-2 sm:p-4 border border-slate-300 text-center shadow-xs relative">
-                          {normalizeTurmaName(currentUser?.turma) === normalizeTurmaName(top3Turmas[1].turma) && (
+                          {!isAdmin && !!currentUser?.turma && normalizeTurmaName(currentUser.turma) === normalizeTurmaName(top3Turmas[1].turma) && (
                             <span className="absolute -top-3 left-1/2 -translate-x-1/2 text-[8px] sm:text-[9px] font-black uppercase bg-indigo-600 text-white px-1.5 sm:px-2 py-0.5 rounded-full shadow-xs whitespace-nowrap">
                               A tua turma!
                             </span>
@@ -268,7 +268,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                             {top3Turmas[1].studentCount} alunos • {top3Turmas[1].avgPoints} XP/aluno
                           </p>
                           <span className="inline-flex items-center gap-1 text-[9px] sm:text-[10px] font-bold text-indigo-600 mt-1.5 sm:mt-2 bg-white/80 px-1.5 sm:px-2 py-0.5 rounded-md">
-                            {isAdmin || normalizeTurmaName(currentUser?.turma) === normalizeTurmaName(top3Turmas[1].turma)
+                            {isAdmin || (!!currentUser?.turma && normalizeTurmaName(currentUser.turma) === normalizeTurmaName(top3Turmas[1].turma))
                               ? (language === 'pt' ? 'Ver alunos' : 'View students')
                               : (language === 'pt' ? 'Ver detalhes' : 'View details')}{' '}
                             <ChevronDown className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
@@ -288,7 +288,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                           👑
                         </div>
                         <div className="w-full bg-gradient-to-t from-amber-400 to-amber-300 rounded-xl sm:rounded-2xl p-2.5 sm:p-5 border-2 border-amber-400 text-center shadow-md relative">
-                          {normalizeTurmaName(currentUser?.turma) === normalizeTurmaName(top3Turmas[0].turma) && (
+                          {!isAdmin && !!currentUser?.turma && normalizeTurmaName(currentUser.turma) === normalizeTurmaName(top3Turmas[0].turma) && (
                             <span className="absolute -top-3 left-1/2 -translate-x-1/2 text-[9px] sm:text-[10px] font-black uppercase bg-indigo-700 text-white px-2 sm:px-2.5 py-0.5 rounded-full shadow-xs whitespace-nowrap">
                               🌟 #1!
                             </span>
@@ -306,7 +306,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                             {top3Turmas[0].studentCount} alunos • {top3Turmas[0].avgPoints} XP/aluno
                           </p>
                           <span className="inline-flex items-center gap-1 text-[9px] sm:text-[10px] font-bold text-amber-950 mt-1.5 sm:mt-2 bg-white/90 px-1.5 sm:px-2 py-0.5 rounded-md shadow-xs">
-                            {isAdmin || normalizeTurmaName(currentUser?.turma) === normalizeTurmaName(top3Turmas[0].turma)
+                            {isAdmin || (!!currentUser?.turma && normalizeTurmaName(currentUser.turma) === normalizeTurmaName(top3Turmas[0].turma))
                               ? (language === 'pt' ? 'Ver alunos' : 'View students')
                               : (language === 'pt' ? 'Ver detalhes' : 'View details')}{' '}
                             <ChevronDown className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
@@ -326,7 +326,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                           🥉
                         </div>
                         <div className="w-full bg-gradient-to-t from-amber-100 to-amber-50 rounded-xl sm:rounded-2xl p-2 sm:p-4 border border-amber-200 text-center shadow-xs relative">
-                          {normalizeTurmaName(currentUser?.turma) === normalizeTurmaName(top3Turmas[2].turma) && (
+                          {!isAdmin && !!currentUser?.turma && normalizeTurmaName(currentUser.turma) === normalizeTurmaName(top3Turmas[2].turma) && (
                             <span className="absolute -top-3 left-1/2 -translate-x-1/2 text-[8px] sm:text-[9px] font-black uppercase bg-indigo-600 text-white px-1.5 sm:px-2 py-0.5 rounded-full shadow-xs whitespace-nowrap">
                               A tua turma!
                             </span>
@@ -342,7 +342,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                             {top3Turmas[2].studentCount} alunos • {top3Turmas[2].avgPoints} XP/aluno
                           </p>
                           <span className="inline-flex items-center gap-1 text-[9px] sm:text-[10px] font-bold text-amber-900 mt-1.5 sm:mt-2 bg-white/80 px-1.5 sm:px-2 py-0.5 rounded-md">
-                            {isAdmin || normalizeTurmaName(currentUser?.turma) === normalizeTurmaName(top3Turmas[2].turma)
+                            {isAdmin || (!!currentUser?.turma && normalizeTurmaName(currentUser.turma) === normalizeTurmaName(top3Turmas[2].turma))
                               ? (language === 'pt' ? 'Ver alunos' : 'View students')
                               : (language === 'pt' ? 'Ver detalhes' : 'View details')}{' '}
                             <ChevronDown className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
@@ -367,7 +367,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
 
                 <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs divide-y divide-slate-100">
                   {turmaRankings.map((tr, idx) => {
-                    const isUserTurma = normalizeTurmaName(currentUser?.turma) === normalizeTurmaName(tr.turma);
+                    const isUserTurma = !isAdmin && !!currentUser?.turma && normalizeTurmaName(currentUser.turma) === normalizeTurmaName(tr.turma);
                     const isExpanded = expandedTurma === tr.turma;
                     const studentsInTurma = (tr.allStudents && tr.allStudents.length > 0)
                       ? tr.allStudents

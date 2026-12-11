@@ -302,10 +302,11 @@ function safeEqual(a: string, b: string): boolean {
 }
 
 async function hashPassword(password: string, salt?: string): Promise<{ salt: string; hash: string }> {
-  const actualSalt = salt || crypto.randomBytes(16).toString('hex');
-  const derivedKey = (await scryptAsync(password, actualSalt, 64)) as Buffer;
+  const actualSaltHex = salt || crypto.randomBytes(16).toString('hex');
+  const saltBuffer = Buffer.from(actualSaltHex, 'hex');
+  const derivedKey = crypto.pbkdf2Sync(password, saltBuffer, 100000, 64, 'sha512');
   return {
-    salt: actualSalt,
+    salt: actualSaltHex,
     hash: derivedKey.toString('hex'),
   };
 }
@@ -313,11 +314,23 @@ async function hashPassword(password: string, salt?: string): Promise<{ salt: st
 async function verifyPassword(password: string, storedHash: string, salt: string): Promise<boolean> {
   if (!password || !storedHash || !salt) return false;
   try {
-    const derivedKey = (await scryptAsync(password, salt, 64)) as Buffer;
-    return safeEqual(derivedKey.toString('hex'), storedHash);
+    // 1. Try PBKDF2-SHA512 (Web Crypto & Server standard)
+    const saltBuffer = Buffer.from(salt.replace(/[^0-9a-fA-F]/g, ''), 'hex');
+    const pbkdf2Key = crypto.pbkdf2Sync(password, saltBuffer, 100000, 64, 'sha512');
+    if (safeEqual(pbkdf2Key.toString('hex'), storedHash)) return true;
   } catch {
-    return false;
+    // ignore
   }
+
+  try {
+    // 2. Fallback to scrypt for legacy server hashes
+    const derivedKey = (await scryptAsync(password, salt, 64)) as Buffer;
+    if (safeEqual(derivedKey.toString('hex'), storedHash)) return true;
+  } catch {
+    // ignore
+  }
+
+  return false;
 }
 
 /* ============================================================
@@ -1525,16 +1538,43 @@ app.post('/api/progress/save', requireAuth, async (req: AuthenticatedRequest, re
       const isTeacher = user.role === 'admin' || user.role === 'teacher' || isTeacherEmail(normalizeEmail(user.email));
 
       const quiz = isLearningQuizServer(activityId);
+      const now = new Date().toISOString();
+      const attemptScore = Math.max(0, Math.min(100, Math.round(Number(evaluation.percentage) || 0)));
 
-      if (!isTeacher) {
-        const thVisSnap = await db.collection('config').doc('theme_visibility').get();
-        const thVisData = thVisSnap.exists ? thVisSnap.data()?.visibility || {} : {};
-        if (thVisData[themeId] === false) {
-          return res.status(403).json({ error: 'Este tema pedagógico está atualmente oculto pela professora de TIC.' });
-        }
+      // Teacher/admin previews must never record student progress, XP, or achievements in Firestore
+      if (isTeacher) {
+        return res.json({
+          success: true,
+          record: {
+            userId,
+            activityId,
+            activityType: actDef.type,
+            themeId,
+            status: quiz ? 'completed' : (attemptScore >= 50 ? 'completed' : 'in_progress'),
+            score: attemptScore,
+            maxScore: 100,
+            percentage: attemptScore,
+            attempts: 1,
+            bestScore: attemptScore,
+            bestPercentage: attemptScore,
+            latestScore: attemptScore,
+            latestPercentage: attemptScore,
+            lastUpdated: now,
+            serverCalculated: true,
+          },
+          userPoints: 0,
+          earnedXp: 0,
+          achievements: [],
+        });
       }
 
-      if (quiz && !isTeacher) {
+      const thVisSnap = await db.collection('config').doc('theme_visibility').get();
+      const thVisData = thVisSnap.exists ? thVisSnap.data()?.visibility || {} : {};
+      if (thVisData[themeId] === false) {
+        return res.status(403).json({ error: 'Este tema pedagógico está atualmente oculto pela professora de TIC.' });
+      }
+
+      if (quiz) {
         const qVisSnap = await db.collection('config').doc('quiz_visibility').get();
         const qVisData = qVisSnap.exists ? qVisSnap.data()?.visibility || {} : {};
         if (qVisData[themeId] !== true) {
@@ -1543,8 +1583,6 @@ app.post('/api/progress/save', requireAuth, async (req: AuthenticatedRequest, re
       }
 
       const progressRef = userRef.collection('progress').doc(activityId);
-      const now = new Date().toISOString();
-      const attemptScore = Math.max(0, Math.min(100, Math.round(Number(evaluation.percentage) || 0)));
 
       // Atomic Firestore Transaction for progress, points and history
       const txResult = await db.runTransaction(async (transaction) => {
@@ -1729,13 +1767,14 @@ app.post('/api/daily-tip/read', requireAuth, async (req: AuthenticatedRequest, r
 
         const tipData = tipSnap.exists ? (tipSnap.data() || {}) : {};
         const userData = userSnap.exists ? (userSnap.data() || {}) : {};
+        const isTeacher = userData.role === 'admin' || userData.role === 'teacher' || isTeacherEmail(normalizeEmail(userData.email));
 
-        // If already read or answered today, do not award points again
-        if (tipData.read || tipData.answered) {
+        // Teacher/admin accounts do not accumulate student XP or daily tip records
+        if (isTeacher || tipData.read || tipData.answered) {
           return {
             alreadyDone: true,
             user: userData,
-            userPoints: Number(userData.points || 0),
+            userPoints: isTeacher ? 0 : Number(userData.points || 0),
             earnedPoints: 0,
           };
         }
@@ -1820,6 +1859,21 @@ app.post('/api/daily-tip/answer', requireAuth, async (req: AuthenticatedRequest,
 
         const tipData = tipSnap.exists ? (tipSnap.data() || {}) : {};
         const userData = userSnap.exists ? (userSnap.data() || {}) : {};
+        const isTeacher = userData.role === 'admin' || userData.role === 'teacher' || isTeacherEmail(normalizeEmail(userData.email));
+
+        // Teacher/admin preview returns correctness feedback without writing XP/records
+        if (isTeacher) {
+          const previewEval = evaluateDailyTipSubmission(serverToday, selectedOptionId);
+          return {
+            alreadyAnswered: true,
+            user: userData,
+            userPoints: 0,
+            earnedPoints: 0,
+            readingPoints: 0,
+            answerPoints: 0,
+            correct: Boolean(previewEval.isCorrect),
+          };
+        }
 
         // If already answered today, do not award points again
         if (tipData.answered) {

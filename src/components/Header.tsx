@@ -308,7 +308,7 @@ export const Header: React.FC<HeaderProps> = ({
                       </div>
                       <p className="text-sm font-bold text-slate-900 truncate">{isAdmin ? user.name : getStudentFirstAndLastName(user)}</p>
                       {isAdmin && <p className="text-xs text-slate-500 truncate">{user.email}</p>}
-                      {(user.nickname || user.publicId) && (
+                      {!isAdmin && (user.nickname || user.publicId) && (
                         <div className="mt-2 p-2 rounded-xl bg-indigo-50/70 border border-indigo-200/80">
                           <p className="text-[10px] text-indigo-600 font-bold uppercase tracking-wider">{language === 'pt' ? '🏷️ Nickname no Ranking' : '🏷️ Ranking Nickname'}</p>
                           <p className="text-xs font-black text-indigo-950 font-mono">{user.nickname || user.publicId}</p>

@@ -58,16 +58,26 @@ import {
   getQualitativeLevel,
   getQuizMentionBadgeStyle,
   getGlobalActivityStats,
+  getGlobalCurricularMaxPoints,
   exportStudentCredentialsToExcel,
   sortStudentsByClassAndNumber,
   getStudentDisplayNumber,
 } from '../utils/exportUtils';
+import { getThemeRegularChallenges } from '../utils/progressCalculator';
+import {
+  ProgressStatusFilter,
+  computeThemeDifficultySummary,
+  getStudentGlobalProgressStatus,
+  getStudentProgressList,
+  getStudentProgressStatusForTheme,
+} from '../utils/teacherAnalytics';
 import { ALL_THEMES, THEMES_BY_ID } from '../data/allThemesData';
 import { CartoonAvatar } from './avatar/CartoonAvatar';
 import { getDefaultAvatar } from '../utils/avatarUtils';
 import { StudentCredentialsTab } from './admin/StudentCredentialsTab';
 import { StudentImportTab } from './admin/StudentImportTab';
 import { CreateSingleStudentModal } from './admin/CreateSingleStudentModal';
+import { TeacherAnalyticsPanel } from './admin/TeacherAnalyticsPanel';
 
 interface AdminPanelModalProps {
   isOpen: boolean;
@@ -98,7 +108,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const [activeTab, setActiveTab] = useState<'students' | 'import' | 'credentials' | 'settings'>('students');
 
   // Sub-modes for Alunos & Pautas
-  const [assessmentMode, setAssessmentMode] = useState<'global' | 'theme'>('global');
+  const [assessmentMode, setAssessmentMode] = useState<'overview' | 'global' | 'theme'>('overview');
 
   // Sub-sections for Configurações & Turmas
   const [settingsSection, setSettingsSection] = useState<'themes' | 'quizzes' | 'turmas' | 'danger'>('themes');
@@ -107,6 +117,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const [students, setStudents] = useState<User[]>([]);
   const [loading, setLoading] = useState(false);
   const [selectedTurma, setSelectedTurma] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<ProgressStatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [feedbackMsg, setFeedbackMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
@@ -178,10 +189,11 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         setActiveTab('settings');
       } else {
         setActiveTab('students');
-        setAssessmentMode('global');
+        setAssessmentMode('overview');
       }
 
       setTurmasList(getTurmasList());
+      setStatusFilter('all');
       loadStudents();
       loadThemeVisibility();
       setSelectedStudentIds(new Set());
@@ -238,6 +250,9 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       const staticList = getTurmasList();
       const merged = Array.from(new Set([...staticList, ...registeredTurmas])).sort();
       setTurmasList(merged);
+      if (studentsList && studentsList.length > 0) {
+        loadProgressForStudents(studentsList);
+      }
     } catch (err: any) {
       showToast('error', err?.message || 'Erro ao carregar lista de alunos.');
     } finally {
@@ -451,8 +466,14 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     }
   };
 
-  // Filter students
-  const filteredStudents = useMemo(() => {
+  // Active (visible) themes for global status filtering
+  const activeThemesForStatus = useMemo(
+    () => ALL_THEMES.filter((t) => themeVisibility[t.id] !== false),
+    [themeVisibility]
+  );
+
+  // Base filtered students (turma + search)
+  const baseFilteredStudents = useMemo(() => {
     const list = students.filter((s) => {
       const matchesTurma = selectedTurma === 'all' || (s.turma || '').trim() === selectedTurma.trim();
       const query = searchQuery.toLowerCase().trim();
@@ -470,6 +491,39 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
     return sortStudentsByClassAndNumber(list);
   }, [students, selectedTurma, searchQuery]);
+
+  // Compute progress status per student based on current view (selected theme or active themes)
+  const studentStatusMap = useMemo(() => {
+    const map: Record<string, Exclude<ProgressStatusFilter, 'all'>> = {};
+    const currentTheme = ALL_THEMES.find((t) => t.id === selectedThemeForScores) || ALL_THEMES[0];
+
+    baseFilteredStudents.forEach((student) => {
+      const sProg = getStudentProgressList(student, progressMap);
+      if (assessmentMode === 'theme') {
+        const breakdown = getStudentThemeBreakdown(student, sProg, currentTheme);
+        map[student.id] = getStudentProgressStatusForTheme(breakdown);
+      } else {
+        map[student.id] = getStudentGlobalProgressStatus(student, sProg, activeThemesForStatus);
+      }
+    });
+
+    return map;
+  }, [baseFilteredStudents, progressMap, assessmentMode, selectedThemeForScores, activeThemesForStatus]);
+
+  const statusCounts = useMemo(() => {
+    const counts = { all: baseFilteredStudents.length, completed: 0, in_progress: 0, not_started: 0 };
+    baseFilteredStudents.forEach((s) => {
+      const st = studentStatusMap[s.id] || 'not_started';
+      counts[st] += 1;
+    });
+    return counts;
+  }, [baseFilteredStudents, studentStatusMap]);
+
+  // Final filtered students (including progress status filter)
+  const filteredStudents = useMemo(() => {
+    if (statusFilter === 'all' || assessmentMode === 'overview') return baseFilteredStudents;
+    return baseFilteredStudents.filter((s) => studentStatusMap[s.id] === statusFilter);
+  }, [baseFilteredStudents, statusFilter, assessmentMode, studentStatusMap]);
 
   const allFilteredSelected = useMemo(() => {
     if (filteredStudents.length === 0) return false;
@@ -959,14 +1013,29 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   {/* Mode switcher */}
                   <div className="bg-slate-100 p-1 rounded-xl flex items-center gap-1 border border-slate-200 shrink-0">
                     <button
+                      onClick={() => {
+                        setAssessmentMode('overview');
+                        if (Object.keys(progressMap).length === 0 && students.length > 0) {
+                          loadProgressForStudents(students);
+                        }
+                      }}
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                        assessmentMode === 'overview'
+                          ? 'bg-white text-indigo-700 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Painel de Sucesso
+                    </button>
+                    <button
                       onClick={() => setAssessmentMode('global')}
-                      className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
                         assessmentMode === 'global'
                           ? 'bg-white text-indigo-700 shadow-2xs'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      📊 Pauta Geral
+                      Pauta Geral
                     </button>
                     <button
                       onClick={() => {
@@ -975,13 +1044,13 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           loadProgressForStudents(students);
                         }
                       }}
-                      className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
                         assessmentMode === 'theme'
                           ? 'bg-white text-emerald-700 shadow-2xs'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      🏆 Desafios & Quizzes
+                      Desafios & Quizzes
                     </button>
                   </div>
 
@@ -1087,44 +1156,99 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 </div>
               </div>
 
-              {/* Row 2: Search and selection info */}
-              <div className="flex items-center justify-between gap-3 flex-wrap pt-1">
-                <div className="relative flex-1 max-w-md">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder={language === 'pt' ? 'Pesquisar por nome, turma ou utilizador...' : 'Search student...'}
-                    className="w-full pl-9 pr-3 py-1.5 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-800 placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-indigo-500 focus:bg-white"
-                  />
-                </div>
+              {/* Row 2: Search, Status Filter and selection info (shown on table views) */}
+              {assessmentMode !== 'overview' && (
+                <div className="flex items-center justify-between gap-3 flex-wrap pt-1">
+                  <div className="flex items-center gap-2 flex-wrap flex-1 min-w-60">
+                    <div className="relative flex-1 min-w-52 max-w-sm">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder={language === 'pt' ? 'Pesquisar por nome, turma ou utilizador...' : 'Search student...'}
+                        className="w-full pl-9 pr-3 py-1.5 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-800 placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-indigo-500 focus:bg-white"
+                      />
+                    </div>
 
-                <div className="flex items-center gap-3">
-                  {/* Batch Delete button if selected */}
-                  {selectedStudentIds.size > 0 && (
-                    <button
-                      onClick={promptDeleteSelectedStudents}
-                      className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer animate-in fade-in"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>{language === 'pt' ? `Eliminar Selecionados (${selectedStudentIds.size})` : `Delete (${selectedStudentIds.size})`}</span>
-                    </button>
-                  )}
+                    {/* Status filter segmented control */}
+                    <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200 overflow-x-auto">
+                      {(
+                        [
+                          { id: 'all', label: `Todos (${statusCounts.all})` },
+                          { id: 'completed', label: `Concluíram tudo (${statusCounts.completed})` },
+                          { id: 'in_progress', label: `Em curso (${statusCounts.in_progress})` },
+                          { id: 'not_started', label: `Por iniciar (${statusCounts.not_started})` },
+                        ] as { id: ProgressStatusFilter; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setStatusFilter(opt.id)}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                            statusFilter === opt.id
+                              ? 'bg-white text-slate-900 shadow-2xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
-                  {/* Summary Metric Badges */}
-                  <div className="flex items-center gap-2 text-xs text-slate-500">
-                    <span>
-                      Total: <strong className="text-slate-900 font-bold">{stats.total}</strong>
-                    </span>
-                    <span>•</span>
-                    <span>
-                      Média: <strong className="text-indigo-700 font-bold">{stats.avgPoints} XP</strong>
-                    </span>
+                  <div className="flex items-center gap-3">
+                    {/* Batch Delete button if selected */}
+                    {selectedStudentIds.size > 0 && (
+                      <button
+                        onClick={promptDeleteSelectedStudents}
+                        className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer animate-in fade-in"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{language === 'pt' ? `Eliminar Selecionados (${selectedStudentIds.size})` : `Delete (${selectedStudentIds.size})`}</span>
+                      </button>
+                    )}
+
+                    {/* Summary Metric Text */}
+                    <div className="flex items-center gap-2 text-xs text-slate-500 tabular-nums">
+                      <span>
+                        A mostrar: <strong className="text-slate-900 font-bold">{filteredStudents.length}</strong>/{stats.total}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        Média: <strong className="text-indigo-700 font-bold">{stats.avgPoints} XP</strong>
+                      </span>
+                    </div>
                   </div>
                 </div>
-              </div>
+              )}
             </div>
+
+            {/* VIEW MODE 0: PAINEL DE SUCESSO (RESUMO POR TURMA, MENÇÕES, DIFICULDADES & ALERTAS) */}
+            {assessmentMode === 'overview' && (
+              <TeacherAnalyticsPanel
+                allStudents={students}
+                selectedTurma={selectedTurma}
+                turmasList={turmasList}
+                progressMap={progressMap}
+                loadingProgress={loadingProgress}
+                themeVisibility={themeVisibility}
+                quizVisibility={quizVisibility}
+                onSelectTurma={(turma) => setSelectedTurma(turma)}
+                onOpenThemeGradebook={(themeId) => {
+                  setSelectedThemeForScores(themeId);
+                  setStatusFilter('all');
+                  setAssessmentMode('theme');
+                }}
+                onInspectStudent={(student) => {
+                  setDetailStudent(student);
+                  if (!progressMap[student.id]) {
+                    loadProgressForStudents([student]);
+                  }
+                }}
+                onRefreshProgress={() => loadProgressForStudents(students)}
+              />
+            )}
 
             {/* VIEW MODE A: PAUTA GERAL (XP, NÍVEIS, CREDENCIAIS) */}
             {assessmentMode === 'global' && (
@@ -1135,19 +1259,38 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       <Users className="w-8 h-8" />
                     </div>
                     <h3 className="text-lg font-bold text-slate-900">
-                      {language === 'pt' ? 'Nenhum aluno registado nesta turma' : 'No students found'}
+                      {statusFilter !== 'all' || searchQuery.trim()
+                        ? 'Nenhum aluno corresponde a este filtro'
+                        : language === 'pt'
+                        ? 'Nenhum aluno registado nesta turma'
+                        : 'No students found'}
                     </h3>
                     <p className="text-xs text-slate-500 max-w-md mx-auto mt-1">
-                      {language === 'pt'
+                      {statusFilter !== 'all' || searchQuery.trim()
+                        ? 'Altera o estado selecionado ou limpa a pesquisa para voltar a ver todos os alunos da turma.'
+                        : language === 'pt'
                         ? 'Carrega o teu ficheiro Excel (.xls / .xlsx) na aba "Importar Alunos" para criar os utilizadores.'
                         : 'Import students via Excel (.xls / .xlsx) in the Import tab.'}
                     </p>
-                    <button
-                      onClick={() => setActiveTab('import')}
-                      className="mt-4 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-xs transition-all cursor-pointer"
-                    >
-                      Importar Alunos por Excel
-                    </button>
+                    {statusFilter !== 'all' || searchQuery.trim() ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStatusFilter('all');
+                          setSearchQuery('');
+                        }}
+                        className="mt-4 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-xs transition-all cursor-pointer"
+                      >
+                        Mostrar todos os alunos
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => setActiveTab('import')}
+                        className="mt-4 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-xs transition-all cursor-pointer"
+                      >
+                        Importar Alunos por Excel
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <div className="bg-white rounded-3xl border border-slate-200 shadow-xs overflow-hidden">
@@ -1275,7 +1418,9 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                                 </td>
                                 <td className="py-2.5 px-3 text-center">
                                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                    {getQualitativeLevel(Math.min(100, Math.round(((student.points || 0) / 1000) * 100)))}
+                                    {getQualitativeLevel(
+                                      Math.min(100, Math.round(((student.points || 0) / Math.max(1, getGlobalCurricularMaxPoints(ALL_THEMES))) * 100))
+                                    )}
                                   </span>
                                 </td>
                                 <td className="py-2.5 px-3 text-center">
@@ -1370,17 +1515,36 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 {/* Theme Table */}
                 {(() => {
                   const currentTheme = ALL_THEMES.find((t) => t.id === selectedThemeForScores) || ALL_THEMES[0];
+                  const themeRegularChallenges = getThemeRegularChallenges(currentTheme);
+                  const difficultySummary = computeThemeDifficultySummary(
+                    baseFilteredStudents,
+                    progressMap,
+                    currentTheme
+                  );
+                  const avgThemeXp =
+                    baseFilteredStudents.length > 0
+                      ? Math.round(
+                          baseFilteredStudents.reduce((acc, st) => {
+                            const sp = getStudentProgressList(st, progressMap);
+                            return acc + getStudentThemeBreakdown(st, sp, currentTheme).totalPoints;
+                          }, 0) / baseFilteredStudents.length
+                        )
+                      : 0;
+                  const themeMaxPoints = themeRegularChallenges.length * 100;
 
                   return (
                     <div className="bg-white rounded-3xl border border-slate-200 shadow-xs overflow-hidden">
-                      <div className="p-4 bg-linear-to-r from-emerald-50 to-indigo-50 border-b border-slate-200 flex items-center justify-between">
+                      <div className="p-4 bg-linear-to-r from-emerald-50 to-indigo-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
                         <div>
-                          <h4 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                          <h4 className="font-bold text-slate-900 text-sm flex items-center gap-2 flex-wrap">
                             <Award className="w-4 h-4 text-emerald-600" />
                             <span>Tema {currentTheme.number}: {currentTheme.title.pt}</span>
+                            <span className="text-xs font-medium text-slate-500">
+                              · {themeRegularChallenges.length} Desafios + 1 Quiz
+                            </span>
                           </h4>
                           <p className="text-xs text-slate-500 mt-0.5">
-                            Pauta de desafios e quizzes oficiais com 1.ª tentativa e melhor resultado.
+                            Pauta com mapa de dificuldades da turma, 1.ª tentativa oficial do quiz e evolução nas repetições.
                           </p>
                         </div>
 
@@ -1393,70 +1557,205 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         </button>
                       </div>
 
-                      <div className="overflow-x-auto">
-                        <table className="w-full text-left text-xs text-slate-700">
-                          <thead className="bg-slate-100 text-slate-600 uppercase text-[10px] font-black border-b border-slate-200 sticky top-0">
-                            <tr>
-                              <th className="py-2.5 px-3 w-12 text-center">N.º</th>
-                              <th className="py-2.5 px-4">Nome do Aluno</th>
-                              <th className="py-2.5 px-3 w-24">Turma</th>
-                              <th className="py-2.5 px-3 text-center">Desafio 1</th>
-                              <th className="py-2.5 px-3 text-center">Desafio 2</th>
-                              <th className="py-2.5 px-3 text-center">Desafio 3</th>
-                              <th className="py-2.5 px-3 text-center">Desafio 4</th>
-                              <th className="py-2.5 px-3 text-center">Quiz Oficial (Menção)</th>
-                              <th className="py-2.5 px-3 text-right">XP Tema</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100">
-                            {filteredStudents.map((student, idx) => {
-                              const sProgress = progressMap[student.id] || progressMap[student.email] || [];
-                              const breakdown = getStudentThemeBreakdown(student, sProgress, currentTheme);
+                      {filteredStudents.length === 0 ? (
+                        <div className="p-10 text-center">
+                          <p className="text-sm font-bold text-slate-800">
+                            Nenhum aluno corresponde ao filtro selecionado neste tema.
+                          </p>
+                          <p className="text-xs text-slate-500 mt-1">
+                            Experimente mudar o filtro de estado ou a pesquisa para ver todos os alunos.
+                          </p>
+                          {(statusFilter !== 'all' || searchQuery.trim()) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setStatusFilter('all');
+                                setSearchQuery('');
+                              }}
+                              className="mt-3 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                            >
+                              Mostrar todos os alunos
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-xs text-slate-700">
+                            <thead className="bg-slate-100 text-slate-600 uppercase text-[10px] font-black border-b border-slate-200 sticky top-0 z-10">
+                              <tr>
+                                <th className="py-2.5 px-3 w-12 text-center">N.º</th>
+                                <th className="py-2.5 px-4">Nome do Aluno</th>
+                                <th className="py-2.5 px-3 w-24">Turma</th>
+                                {themeRegularChallenges.map((ch, chIdx) => (
+                                  <th
+                                    key={ch.id}
+                                    className="py-2.5 px-3 text-center whitespace-nowrap"
+                                    title={ch.title.pt}
+                                  >
+                                    Desafio {chIdx + 1}
+                                  </th>
+                                ))}
+                                <th className="py-2.5 px-3 text-center whitespace-nowrap">Quiz Oficial (1.ª Tent.)</th>
+                                <th className="py-2.5 px-3 text-center whitespace-nowrap">Evolução (Melhor)</th>
+                                <th className="py-2.5 px-3 text-right whitespace-nowrap">XP Tema</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 tabular-nums">
+                              {/* MAPA DE DIFICULDADES — LINHA RESUMO DA TURMA */}
+                              <tr className="bg-slate-50/90 border-b-2 border-slate-200">
+                                <td className="py-2.5 px-3 text-center text-[10px] font-bold text-slate-500">
+                                  Σ
+                                </td>
+                                <td colSpan={2} className="py-2.5 px-4">
+                                  <div className="text-xs font-bold text-slate-900">
+                                    Resumo e Dificuldade ({baseFilteredStudents.length} alunos)
+                                  </div>
+                                  <div className="text-[11px] text-slate-500">
+                                    Média obtida · taxa de conclusão (≥50%)
+                                  </div>
+                                </td>
+                                {difficultySummary.challenges.map((chStat) => (
+                                  <td
+                                    key={chStat.challengeId}
+                                    className="py-2.5 px-3 text-center align-top"
+                                    title={`${chStat.title}: média ${chStat.avgScore}%, concluído por ${chStat.completedCount}/${chStat.totalStudents} alunos`}
+                                  >
+                                    <div
+                                      className={`font-black text-xs ${
+                                        chStat.attemptedCount === 0
+                                          ? 'text-slate-400'
+                                          : chStat.avgScore < 65
+                                          ? 'text-rose-700'
+                                          : chStat.avgScore < 85
+                                          ? 'text-amber-700'
+                                          : 'text-emerald-700'
+                                      }`}
+                                    >
+                                      {chStat.attemptedCount > 0 ? `${chStat.avgScore}%` : '—'}
+                                    </div>
+                                    <div className="text-[10px] text-slate-500 whitespace-nowrap">
+                                      {chStat.completionRate}% ({chStat.completedCount}/{chStat.totalStudents})
+                                    </div>
+                                    {chStat.isHardest && (
+                                      <div className="text-[10px] font-bold text-rose-700 mt-0.5 whitespace-nowrap">
+                                        Maior dificuldade
+                                      </div>
+                                    )}
+                                  </td>
+                                ))}
+                                <td className="py-2.5 px-3 text-center align-top whitespace-nowrap">
+                                  <div className="font-black text-xs text-slate-900">
+                                    {difficultySummary.quiz.attemptedCount > 0
+                                      ? `${difficultySummary.quiz.avgOfficialScore}%`
+                                      : '—'}
+                                  </div>
+                                  <div className="text-[10px] text-slate-500">
+                                    {difficultySummary.quiz.attemptedCount}/{difficultySummary.quiz.totalStudents} feitos
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-3 text-center align-top whitespace-nowrap">
+                                  <div className="font-bold text-xs text-emerald-700">
+                                    {difficultySummary.quiz.attemptedCount > 0
+                                      ? `${difficultySummary.quiz.avgBestScore}%`
+                                      : '—'}
+                                  </div>
+                                  <div className="text-[10px] text-slate-500">
+                                    {difficultySummary.quiz.improvedCount > 0
+                                      ? `${difficultySummary.quiz.improvedCount} melhoraram`
+                                      : 'sem repetições'}
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-3 text-right align-top whitespace-nowrap">
+                                  <div className="font-black text-xs text-emerald-700">
+                                    {avgThemeXp} / {themeMaxPoints} XP
+                                  </div>
+                                  <div className="text-[10px] text-slate-500">
+                                    média da turma
+                                  </div>
+                                </td>
+                              </tr>
 
-                              return (
-                                <tr key={student.id} className="hover:bg-slate-50 transition-colors">
-                                  <td className="py-2 px-3 text-center font-bold text-slate-400">
-                                    {idx + 1}
-                                  </td>
-                                  <td className="py-2 px-4 font-bold text-slate-900">
-                                    {student.fullName || student.name}
-                                  </td>
-                                  <td className="py-2 px-3">
-                                    <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 font-bold text-[10px]">
-                                      {student.turma}
-                                    </span>
-                                  </td>
-                                  {breakdown.challenges.map((ch, chIdx) => (
-                                    <td key={chIdx} className="py-2 px-3 text-center">
-                                      <span
-                                        className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${
-                                          ch.completed ? 'text-emerald-700 bg-emerald-50' : 'text-slate-400'
-                                        }`}
+                              {filteredStudents.map((student, idx) => {
+                                const sProgress = getStudentProgressList(student, progressMap);
+                                const breakdown = getStudentThemeBreakdown(student, sProgress, currentTheme);
+                                const quizDelta = breakdown.quiz.bestScore - breakdown.quiz.officialScore;
+
+                                return (
+                                  <tr key={student.id} className="hover:bg-slate-50 transition-colors">
+                                    <td className="py-2 px-3 text-center font-bold text-slate-500 font-mono">
+                                      {getStudentDisplayNumber(student, idx)}
+                                    </td>
+                                    <td className="py-2 px-4 font-bold text-slate-900">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setDetailStudent(student);
+                                          if (!progressMap[student.id]) {
+                                            loadProgressForStudents([student]);
+                                          }
+                                        }}
+                                        className="text-left hover:text-indigo-700 hover:underline cursor-pointer"
                                       >
-                                        {ch.score}
-                                      </span>
+                                        {student.fullName || student.name}
+                                      </button>
                                     </td>
-                                  ))}
-                                  {/* Pad if fewer than 4 challenges */}
-                                  {Array.from({ length: Math.max(0, 4 - breakdown.challenges.length) }).map((_, padIdx) => (
-                                    <td key={`pad-${padIdx}`} className="py-2 px-3 text-center text-slate-300">
-                                      —
+                                    <td className="py-2 px-3 text-indigo-700 font-bold text-[11px]">
+                                      {student.turma}
                                     </td>
-                                  ))}
-                                  <td className="py-2 px-3 text-center font-bold">
-                                    <span className={`inline-block px-2.5 py-0.5 rounded-lg text-xs font-black border ${getQuizMentionBadgeStyle(breakdown.quiz.officialScore).pillClass}`}>
-                                      {getQualitativeLevel(breakdown.quiz.officialScore)}
-                                    </span>
-                                  </td>
-                                  <td className="py-2 px-3 text-right font-black text-emerald-700">
-                                    {breakdown.totalPoints} XP
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
+                                    {breakdown.challenges.map((ch) => (
+                                      <td key={ch.id} className="py-2 px-3 text-center" title={`${ch.title}${ch.attempts > 0 ? ` (${ch.attempts} tent.)` : ''}`}>
+                                        <span
+                                          className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${
+                                            ch.completed
+                                              ? 'text-emerald-700 bg-emerald-50'
+                                              : ch.attempts > 0
+                                              ? 'text-amber-700 bg-amber-50'
+                                              : 'text-slate-400'
+                                          }`}
+                                        >
+                                          {ch.attempts > 0 ? ch.score : '—'}
+                                        </span>
+                                      </td>
+                                    ))}
+                                    <td className="py-2 px-3 text-center font-bold whitespace-nowrap">
+                                      {breakdown.quiz.attempts > 0 ? (
+                                        <span
+                                          className={`inline-block px-2.5 py-0.5 rounded-lg text-xs font-black border ${getQuizMentionBadgeStyle(breakdown.quiz.officialScore).pillClass}`}
+                                          title={`1.ª Tentativa Oficial: ${breakdown.quiz.officialScore}% · Melhor: ${breakdown.quiz.bestScore}% · Tentativas: ${breakdown.quiz.attempts}`}
+                                        >
+                                          {getQualitativeLevel(breakdown.quiz.officialScore)} ({breakdown.quiz.officialScore}%)
+                                        </span>
+                                      ) : (
+                                        <span className="text-[11px] font-medium text-slate-400">
+                                          Por realizar
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-2 px-3 text-center whitespace-nowrap">
+                                      {breakdown.quiz.attempts === 0 ? (
+                                        <span className="text-slate-300">—</span>
+                                      ) : breakdown.quiz.attempts === 1 ? (
+                                        <span className="text-[11px] text-slate-500">1 tent.</span>
+                                      ) : quizDelta > 0 ? (
+                                        <span className="text-[11px] font-bold text-emerald-700">
+                                          {breakdown.quiz.bestScore}% (+{quizDelta}%) · {breakdown.quiz.attempts} tent.
+                                        </span>
+                                      ) : (
+                                        <span className="text-[11px] font-medium text-slate-600">
+                                          {breakdown.quiz.bestScore}% (igual) · {breakdown.quiz.attempts} tent.
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-2 px-3 text-right font-black text-emerald-700 whitespace-nowrap">
+                                      {breakdown.totalPoints} / {breakdown.maxPoints} XP
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
                     </div>
                   );
                 })()}
@@ -2301,11 +2600,36 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         ))}
                       </div>
 
-                      <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200 text-xs flex items-center justify-between">
-                        <span className="font-bold text-slate-700">Quiz Oficial (1.ª Tentativa):</span>
-                        <span className={`px-2.5 py-0.5 rounded-lg text-xs font-black border ${getQuizMentionBadgeStyle(breakdown.quiz.officialScore).pillClass}`}>
-                          {getQualitativeLevel(breakdown.quiz.officialScore)}
-                        </span>
+                      <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200 text-xs flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-slate-700">Quiz Oficial (1.ª Tentativa vs. Melhor):</span>
+                        {breakdown.quiz.attempts > 0 ? (
+                          <div className="flex items-center gap-2 flex-wrap tabular-nums">
+                            <span className={`px-2.5 py-0.5 rounded-lg text-xs font-black border ${getQuizMentionBadgeStyle(breakdown.quiz.officialScore).pillClass}`}>
+                              1.ª: {getQualitativeLevel(breakdown.quiz.officialScore)} ({breakdown.quiz.officialScore}%)
+                            </span>
+                            {breakdown.quiz.attempts > 1 ? (
+                              <span
+                                className={`text-xs font-bold ${
+                                  breakdown.quiz.bestScore > breakdown.quiz.officialScore
+                                    ? 'text-emerald-700'
+                                    : 'text-slate-600'
+                                }`}
+                              >
+                                Melhor: {breakdown.quiz.bestScore}%
+                                {breakdown.quiz.bestScore > breakdown.quiz.officialScore
+                                  ? ` (+${breakdown.quiz.bestScore - breakdown.quiz.officialScore}%)`
+                                  : ''}{' '}
+                                · {breakdown.quiz.attempts} tent.
+                              </span>
+                            ) : (
+                              <span className="text-xs text-slate-500">1 tentativa</span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-xs font-semibold text-slate-500">
+                            Por realizar
+                          </span>
+                        )}
                       </div>
                     </div>
                   );

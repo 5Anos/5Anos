@@ -209,8 +209,8 @@ export function exportThemeScoresToExcel(
 
       // Quiz column (1.ª tentativa oficial)
       const quizName = quizChallenge?.title?.pt || `Quiz Final Tema ${theme.number}`;
-      rowObj[`Quiz Final (1.ª Tentativa - Oficial) (0-100)`] = breakdown.quiz.officialScore;
-      rowObj['Quiz Menção (1.ª Tentativa)'] = getQualitativeLevel(breakdown.quiz.officialScore);
+      rowObj[`Quiz Final (1.ª Tentativa - Oficial) (0-100)`] = breakdown.quiz.attempts > 0 ? breakdown.quiz.officialScore : '—';
+      rowObj['Quiz Menção (1.ª Tentativa)'] = breakdown.quiz.attempts > 0 ? getQualitativeLevel(breakdown.quiz.officialScore) : 'Por realizar';
       rowObj['Tentativas do Quiz'] = breakdown.quiz.attempts;
       rowObj[`Pontuação Total Tema (0-${breakdown.maxPoints} XP)`] = breakdown.totalPoints;
       rowObj['Aproveitamento (%)'] = `${breakdown.percentage}%`;
@@ -312,8 +312,8 @@ export function exportThemeScoresToExcel(
         rowObj[`Desafio ${chIdx + 1}: ${ch.title} (0-100)`] = ch.score;
       });
 
-      rowObj[`Quiz Final (1.ª Tentativa - Oficial) (0-100)`] = breakdown.quiz.officialScore;
-      rowObj['Quiz Menção (1.ª Tentativa)'] = getQualitativeLevel(breakdown.quiz.officialScore);
+      rowObj[`Quiz Final (1.ª Tentativa - Oficial) (0-100)`] = breakdown.quiz.attempts > 0 ? breakdown.quiz.officialScore : '—';
+      rowObj['Quiz Menção (1.ª Tentativa)'] = breakdown.quiz.attempts > 0 ? getQualitativeLevel(breakdown.quiz.officialScore) : 'Por realizar';
       rowObj['Tentativas Quiz'] = breakdown.quiz.attempts;
       rowObj[`Total Tema (0-${breakdown.maxPoints} XP)`] = breakdown.totalPoints;
       rowObj['Aproveitamento (%)'] = `${breakdown.percentage}%`;
